@@ -304,19 +304,19 @@ actions:
                 {% if tapped.action_data is defined %}{{ tapped.action_data.start_button }}
                 {% elif still_offered %}{{ state_attr(best, 'start_button') }}
                 {% else %}{% endif %}
+              # An outdated offer on Android names nothing that is still offered.
               name: >-
                 {% if tapped.action_data is defined %}{{ tapped.action_data.name }}
                 {% elif still_offered %}{{ charger }} {{ socket }}
-                {% else %}{{ tapped.get('message', 'The charger') }}
-                  {{- (' ' ~ tapped.action_1_title[6:]) if tapped.get('action_1_title') else '' }}
-                {% endif %}
-              # Variables hold text, not times, so compare here.
-              pressed_recently: >-
-                {% set pressed = as_datetime(states(start_button), none) if start_button else none %}
-                {{ pressed is not none and now() - pressed < timedelta(minutes=1) }}
+                {% else %}The socket you tapped{% endif %}
           - choose:
+              # A repeat tap (or one tap reported by both the car and the phone). Runs
+              # are queued, so it comes after the first tap's start, which may already
+              # have taken the socket: check before "Too late".
+              - conditions: "{{ sockets | select('is_state_attr', 'own_start', true) | list | count > 0 }}"
+                sequence: []
               # The button is unavailable once the socket is taken or already charging,
-              # and Home Assistant would silently skip the press.
+              # and the start would be refused.
               - conditions: "{{ not start_button or states(start_button) == 'unavailable' }}"
                 sequence:
                   - action: "{{ notify_service }}"
@@ -324,10 +324,6 @@ actions:
                       title: Too late
                       message: "{{ name }} is no longer free."
                       data: "{{ delivery }}"
-              # A repeat tap (or one tap reported by both the car and the phone): the
-              # first press is already under way or done.
-              - conditions: "{{ pressed_recently }}"
-                sequence: []
             default:
               # Not sent quietly: a quiet update may not show in the car at all.
               - action: "{{ notify_service }}"
@@ -335,30 +331,15 @@ actions:
                   title: "Starting {{ name }}"
                   message: Waiting for the charger...
                   data: "{{ delivery }}"
-              - variables:
-                  tapped_at: "{{ as_timestamp(now()) }}"
-              # Holds until the charger shows the outcome, up to a minute; the outcome
-              # lands on the "Last command" sensor of the button's account.
-              - action: button.press
-                target:
+              # Holds until the charger shows the outcome, up to a minute. Refused unsent
+              # if the socket was taken since the check above: no outcome then.
+              - action: mer.start_charge
+                data:
                   entity_id: "{{ start_button }}"
+                response_variable: started
                 continue_on_error: true
               - variables:
-                  outcome: >-
-                    {% set account = config_entry_id(start_button) %}
-                    {% set ns = namespace(last=none) %}
-                    {% for s in expand(integration_entities('mer'))
-                         | selectattr('attributes.requested_at', 'defined')
-                         if ns.last is none and config_entry_id(s.entity_id) == account %}
-                      {% set ns.last = s %}
-                    {% endfor %}
-                    {% set last = ns.last %}
-                    {% if last is not none
-                          and as_timestamp(last.attributes.requested_at) >= tapped_at - 5 %}
-                      {{ {'result': last.state, 'message': last.attributes.message} }}
-                    {% else %}
-                      {{ {'result': 'not_sent', 'message': none} }}
-                    {% endif %}
+                  outcome: "{{ started if started is defined else {'result': 'not_sent', 'message': none} }}"
               - choose:
                   # Charging: nothing more to say.
                   - conditions: "{{ outcome.result == 'charging' }}"

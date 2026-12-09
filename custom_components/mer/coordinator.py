@@ -23,10 +23,8 @@ from .commands import (
     COMMAND_START,
     COMMAND_STOP,
     RATE_LIMIT_FLOOR,
-    RESULT_UNCONFIRMED,
     CommandResult,
     Commands,
-    CommandUnconfirmed,
     Outcome,
     View,
 )
@@ -590,9 +588,8 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
     async def async_start_charge(self, station_id: int, socket_id: int) -> CommandResult:
         """Start a charge and wait until the charger shows the outcome.
 
-        Raises `DriivzError` if the portal rejects the command and `CommandUnconfirmed`
-        if it accepted it but nothing visible happened in time. Either way the outcome is
-        recorded as the last command and fired as an event.
+        Every outcome, rejected and unconfirmed too, is recorded as the last command, fired
+        as an event and returned.
         """
         socket = self._snapshot().socket(station_id, socket_id)
         status = socket.status if socket else None
@@ -651,7 +648,7 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
         socket_id: int,
         run: Coroutine[Any, Any, Outcome],
     ) -> CommandResult:
-        """Run a command, telling the tracker, then record its outcome and raise a failure."""
+        """Run a command, telling the tracker, then record its outcome and return it."""
         requested_at = dt_util.utcnow()
         self._observe(CommandStarted(command, socket_id, requested_at))
         rejected = False
@@ -662,12 +659,7 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
             self._observe(CommandFinished(command, socket_id, rejected, requested_at))
         if outcome.capabilities:
             self._capabilities = {**self._capabilities, **outcome.capabilities}
-        record = self._record_command(command, outcome, station_id, socket_id, requested_at)
-        if outcome.error is not None:
-            raise outcome.error
-        if outcome.result == RESULT_UNCONFIRMED:
-            raise CommandUnconfirmed(self.commands.cadence.timeout_seconds)
-        return record
+        return self._record_command(command, outcome, station_id, socket_id, requested_at)
 
     async def _wait_for_push(self, timeout: float) -> bool:
         """Sleep up to `timeout` seconds, returning early (True) on a pushed change."""

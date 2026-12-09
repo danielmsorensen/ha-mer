@@ -5,13 +5,12 @@ from __future__ import annotations
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .commands import CommandUnconfirmed
+from .commands import RESULT_REJECTED, RESULT_UNCONFIRMED, CommandResult
 from .const import DOMAIN
 from .coordinator import MerConfigEntry, MerCoordinator
-from .driivz.exceptions import DriivzError
 from .entity import START_CHARGE_KEY, MerAccountEntity, MerSocketEntity, MerStationEntity
 
 START_CHARGE = ButtonEntityDescription(key=START_CHARGE_KEY, translation_key="socket_start_charge")
@@ -39,36 +38,45 @@ async def async_setup_entry(
     async_add_entities([MerAccountStopChargeButton(coordinator), MerRefreshButton(coordinator)])
 
 
-async def _run(
-    coordinator: MerCoordinator, command: str, station_id: int | None, socket_id: int
-) -> None:
-    """Send a command and hold the press open until the charger shows the outcome.
+def _raise_on_failure(coordinator: MerCoordinator, record: CommandResult) -> None:
+    """Fail a press that was rejected or not confirmed.
 
-    The frontend shows a spinner while this runs, then a tick, or a red cross with the
-    message when it raises. A rejection and a timeout both raise; the coordinator has
-    already recorded either on the "Last command" sensor and fired the event.
+    The press is held open until the charger shows the outcome: the frontend shows a
+    spinner, then a tick, or a red cross with the message raised here. The coordinator
+    has already recorded the outcome on the "Last command" sensor and fired the event.
     """
-    try:
-        if command == "start":
-            assert station_id is not None
-            await coordinator.async_start_charge(station_id, socket_id)
-        else:
-            await coordinator.async_stop_charge(station_id, socket_id)
-    except DriivzError as err:
+    if record.result == RESULT_REJECTED:
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="command_failed",
-            translation_placeholders={"error": str(err)},
-        ) from err
-    except CommandUnconfirmed as err:
+            translation_placeholders={"error": record.message or ""},
+        )
+    if record.result == RESULT_UNCONFIRMED:
+        seconds = coordinator.commands.cadence.timeout_seconds
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="command_unconfirmed",
-            translation_placeholders={"seconds": f"{err.seconds:g}"},
-        ) from err
+            translation_placeholders={"seconds": f"{seconds:g}"},
+        )
 
 
-class MerStartChargeButton(MerSocketEntity, ButtonEntity):
+class MerCommandButton(ButtonEntity):
+    """A button that sends a command: pressed on a dashboard, or by a command action."""
+
+    coordinator: MerCoordinator
+
+    async def async_command(self) -> CommandResult:
+        """Send the command and return its outcome, whatever it is.
+
+        Raises `ServiceValidationError` when the button is greyed out.
+        """
+        raise NotImplementedError
+
+    async def async_press(self) -> None:
+        _raise_on_failure(self.coordinator, await self.async_command())
+
+
+class MerStartChargeButton(MerSocketEntity, MerCommandButton):
     """Start a charge on this socket."""
 
     def __init__(self, coordinator: MerCoordinator, station_id: int, socket_id: int) -> None:
@@ -90,11 +98,17 @@ class MerStartChargeButton(MerSocketEntity, ButtonEntity):
             return False
         return self.coordinator.data.start_allowed(socket)
 
-    async def async_press(self) -> None:
-        await _run(self.coordinator, "start", self.station_id, self.socket_id)
+    async def async_command(self) -> CommandResult:
+        if not self.available:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="start_not_allowed",
+                translation_placeholders={"entity_id": self.entity_id},
+            )
+        return await self.coordinator.async_start_charge(self.station_id, self.socket_id)
 
 
-class MerAccountStopChargeButton(MerAccountEntity, ButtonEntity):
+class MerAccountStopChargeButton(MerAccountEntity, MerCommandButton):
     """Stop the account's active charge, wherever it is running."""
 
     def __init__(self, coordinator: MerCoordinator) -> None:
@@ -105,15 +119,17 @@ class MerAccountStopChargeButton(MerAccountEntity, ButtonEntity):
         """Greyed out while there is no session of yours to stop."""
         return super().available and self.coordinator.data.active is not None
 
-    async def async_press(self) -> None:
+    async def async_command(self) -> CommandResult:
         active = self.coordinator.data.active
         if active is None:
-            # Guard against the session ending between the availability check and the press.
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_active_session")
-        await _run(self.coordinator, "stop", active.station_id, active.socket_id)
+            # Also guards a session ending between the availability check and the press.
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="no_active_session"
+            )
+        return await self.coordinator.async_stop_charge(active.station_id, active.socket_id)
 
 
-class MerStationStopChargeButton(MerStationEntity, ButtonEntity):
+class MerStationStopChargeButton(MerStationEntity, MerCommandButton):
     """Stop the active charge, but only if it is running on this charger."""
 
     def __init__(self, coordinator: MerCoordinator, station_id: int) -> None:
@@ -127,11 +143,13 @@ class MerStationStopChargeButton(MerStationEntity, ButtonEntity):
             and self.coordinator.data.session_on_station(self.station_id) is not None
         )
 
-    async def async_press(self) -> None:
+    async def async_command(self) -> CommandResult:
         active = self.coordinator.data.session_on_station(self.station_id)
         if active is None:
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="session_not_here")
-        await _run(self.coordinator, "stop", self.station_id, active.socket_id)
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="session_not_here"
+            )
+        return await self.coordinator.async_stop_charge(self.station_id, active.socket_id)
 
 
 class MerRefreshButton(MerAccountEntity, ButtonEntity):

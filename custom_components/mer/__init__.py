@@ -9,7 +9,9 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.typing import ConfigType
 
 from .api import create_client
 from .const import (
@@ -19,6 +21,7 @@ from .const import (
     CONF_SITE_NAME,
     CONF_STATION_IDS,
     DEFAULT_BASE_URL,
+    DOMAIN,
     LEGACY_CONF_STATION_ID,
     LEGACY_SUBENTRY_TYPE_CHARGER,
     PLATFORMS,
@@ -26,8 +29,17 @@ from .const import (
 )
 from .coordinator import MerConfigEntry, MerCoordinator
 from .layout import account_device_info, is_station_identifier, site_unique_id, station_identifier
+from .services import async_setup_services
 
 _LOGGER = logging.getLogger(__name__)
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the command actions, once for every account."""
+    async_setup_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: MerConfigEntry) -> bool:

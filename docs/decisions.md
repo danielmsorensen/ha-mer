@@ -750,3 +750,32 @@ integration tests would swap a patched constant for an injected sleep: no simple
 
 **Revisit** when the lifecycle gains a third behaviour (jitter, a second channel, another
 relogin rule) or its tests turn flaky.
+
+## 2026-12-09: command actions return the outcome; the blueprint stops hunting for it
+
+**Decision.**
+- `mer.start_charge` / `mer.stop_charge`: one `entity_id` (a start button; the account's or a
+  charger's stop button), response only, flat: Last command's fields (`as_event_data`).
+  Rejected and unconfirmed are returned, not raised. `ServiceValidationError` for a non-Mer
+  or wrong button, or when the button would be greyed out (no portal request).
+- The coordinator returns the `CommandResult` whatever the outcome; the button raises from it,
+  messages unchanged. Two adapters on one seam.
+- Blueprint: calls the action instead of `button.press` and scanning every Mer entity for a
+  `requested_at` within 5 s. Repeat taps: skipped if any chosen socket has `own_start`,
+  checked before "Too late". Android's "Too late" for an outdated offer says "The socket
+  you tapped", not `message` + `action_1_title[6:]`: `message` is the user's template.
+
+**Why.** The integration had the outcome; the blueprint guessed it by time. The repeat-tap
+guard read the button's last press, which a queued second tap reached only after a good
+start had greyed the button, so it said "Too late" over a start that worked.
+
+**Rejected.**
+- `wait_for_trigger` on `mer_command_result`: `button.press` returns after the event, so it
+  needs `parallel`, whose variables don't leave the branch.
+- Response keyed by entity (HA `target`): a start is for one socket; flat is simpler Jinja.
+- Start button in the notification's action key, to drop Android's `still_offered`: the
+  trigger can't match a prefix, so every notification action would run the automation.
+  Untested live.
+- The action catching the button's exceptions and reading Last command back: hunting again.
+
+**Cost if wrong.** Two public actions to keep. The button and event are unchanged.

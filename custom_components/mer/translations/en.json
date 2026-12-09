@@ -256,6 +256,37 @@
     },
     "command_unconfirmed": {
       "message": "Mer accepted the command, but the charger did not confirm it within {seconds} seconds. Check the charger; the entities will update on the next refresh."
+    },
+    "start_not_allowed": {
+      "message": "{entity_id} can't start a charge now: the socket isn't free, or Mer refuses you a start there"
+    },
+    "not_a_start_button": {
+      "message": "{entity_id} is not a Mer start button"
+    },
+    "not_a_stop_button": {
+      "message": "{entity_id} is not a Mer stop button"
+    }
+  },
+  "services": {
+    "start_charge": {
+      "name": "Start charge",
+      "description": "Starts a charge on a socket, waits until the charger shows the outcome and responds with it, as on Last command.",
+      "fields": {
+        "entity_id": {
+          "name": "Start button",
+          "description": "The socket's start button."
+        }
+      }
+    },
+    "stop_charge": {
+      "name": "Stop charge",
+      "description": "Stops your charge, waits until the charger shows the outcome and responds with it, as on Last command.",
+      "fields": {
+        "entity_id": {
+          "name": "Stop button",
+          "description": "The account's stop button, or a charger's."
+        }
+      }
     }
   }
 }

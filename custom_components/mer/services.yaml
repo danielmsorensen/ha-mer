@@ -1,0 +1,18 @@
+start_charge:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          filter:
+            integration: mer
+            domain: button
+stop_charge:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          filter:
+            integration: mer
+            domain: button

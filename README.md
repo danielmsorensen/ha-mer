@@ -125,6 +125,25 @@ charger, or plug in first. Each outcome goes to **Last command** and is fired as
 `mer_command_result` event (`command`, `result`, `station_name`, `socket_name`,
 `message`):
 
+In an automation, the **Start charge** and **Stop charge** actions (`mer.start_charge`,
+`mer.stop_charge`) do what pressing a button does and respond with its outcome, with the
+same fields as Last command. A rejection or timeout comes back as the `result` rather than
+an error. Pass the socket's start button, or the account's or a charger's stop button. A
+button that would be greyed out fails at once, sending nothing.
+
+```yaml
+actions:
+  - action: mer.start_charge
+    data:
+      entity_id: button.charger_a_left_start_charge
+    response_variable: outcome
+  - action: notify.mobile_app_your_phone
+    data:
+      message: "{{ outcome.socket_name }}: {{ outcome.result }} {{ outcome.message or '' }}"
+```
+
+Or react to every outcome, however the command was sent:
+
 ```yaml
 triggers:
   - trigger: event
@@ -161,11 +180,11 @@ for an offer already showing.
   top up when one frees up, yours included.
 - If someone else takes the socket on offer, the notification quietly changes to your
   next free socket, or to **No Mer charger free**.
-- Tapping Start says **Starting…**, presses that socket's start button, and waits for
-  the charger. Once it is charging the notification is dismissed; otherwise it is
+- Tapping Start says **Starting…**, starts that socket with **Start charge**, and waits
+  for the charger. Once it is charging the notification is dismissed; otherwise it is
   replaced with **Plug in**, **Start sent** (Mer accepted it but the charger hasn't
   confirmed it yet) or **Couldn't start** with the reason. If the socket has been taken it
-  says **Too late**.
+  says **Too late**. Further taps while your start is running or just made are ignored.
 - The notification stays when tapped, and clears once you are charging or leave the
   zone. Crossing the zone's edge within 2 minutes of the last crossing isn't an arrival
   or a leave: phone locations often bounce across it as you drive in or off.
@@ -215,15 +234,17 @@ from **Settings → Companion app → Android Auto favorites**, when parked.
 ### Your own automations
 
 The socket status attributes and the account's `available_sockets` list are enough to
-work without naming chargers. For example, to press the first free socket's button:
+work without naming chargers. For example, to start the first free socket and get the
+outcome:
 
 ```yaml
 actions:
-  - action: button.press
-    target:
+  - action: mer.start_charge
+    data:
       entity_id: >-
         {{ (state_attr('sensor.mer_account_available_sockets',
         'available_sockets') | first).start_button }}
+    response_variable: outcome
 ```
 
 To trigger on "anything free", use a numeric state trigger on that sensor, `above: 0`.

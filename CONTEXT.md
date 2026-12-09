@@ -78,11 +78,14 @@ The integration's one view of your session: running, just ended, and what to loo
 
 **Command**:
 A start or stop you sent to a socket, held open until the charger shows how it went.
-_Avoid_: action, request
+_Avoid_: action (that's the Home Assistant action that sends one), request
 
 **Outcome**:
 How a command ended: charging, awaiting cable, stopped, rejected (refused, nothing waited for), or unconfirmed (accepted, nothing seen in time).
-_Avoid_: result (except on Last command), status
+_Avoid_: result (except as the field on Last command, the event and a command action's response), status
+
+**Command action**:
+The Home Assistant action that sends a command and returns its outcome, for automations; the buttons are for dashboards.
 
 **Start method**:
 The normal start, or Charge now; the portal's capabilities pick it.

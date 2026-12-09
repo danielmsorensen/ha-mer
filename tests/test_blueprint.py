@@ -357,19 +357,6 @@ async def press_start(hass: HomeAssistant, entry: MockConfigEntry, socket_id: in
     await hass.async_block_till_done()
 
 
-async def test_tap_outcome_reads_this_accounts_last_command(
-    hass: HomeAssistant, mock_config_entry: MockConfigEntry, portal: FakePortal
-) -> None:
-    """Two accounts: the outcome comes from the tapped socket's account, not the other's."""
-    sent = await setup_blueprint(hass, mock_config_entry, [11243])
-    other = await add_other_account(hass)
-    await press_start(hass, other, 11244)  # the other account's own last command
-    await run_by_hand(hass)
-    portal.await_cable(11243)
-    after = await tap_start(hass, sent)
-    assert after[-1]["title"] == "Plug in"
-
-
 async def test_another_accounts_start_is_not_your_own(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry, portal: FakePortal
 ) -> None:
@@ -559,6 +546,22 @@ async def test_repeat_taps_press_once(
     assert portal.calls["start_charge"] == [(11243,)]
 
 
+async def test_a_repeat_tap_after_a_start_that_worked_says_nothing(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, portal: FakePortal
+) -> None:
+    """The second tap runs after the first's start has taken the socket: not "Too late"."""
+    sent = await setup_blueprint(hass, mock_config_entry, [11243, 11244])
+    await run_by_hand(hass)
+    portal.charge(11243)
+    for _ in range(2):
+        hass.bus.async_fire("mobile_app_notification_action", android_tap(sent[0]))
+    await hass.async_block_till_done()
+    assert portal.calls["start_charge"] == [(11243,)]
+    assert [n["title"] for n in sent if "title" in n][
+        -1
+    ] == "Starting Riverside - Bay 3 - Charger A Left"
+
+
 async def test_android_tap_on_an_outdated_offer_says_too_late(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry, portal: FakePortal
 ) -> None:
@@ -573,7 +576,7 @@ async def test_android_tap_on_an_outdated_offer_says_too_late(
     await hass.async_block_till_done()
     assert portal.calls["start_charge"] == []
     assert sent[-1]["title"] == "Too late"
-    assert sent[-1]["message"] == "Riverside - Bay 3 - Charger A Left is no longer free."
+    assert sent[-1]["message"] == "The socket you tapped is no longer free."
 
 
 async def test_tap_on_another_automations_notification_is_ignored(
