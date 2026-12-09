@@ -65,8 +65,12 @@ _Avoid_: excluded, skipped
 A start command of yours on a socket, running, or recent and not rejected; its charging is expected to be your session.
 
 **Driver**:
-The account charging on a socket, known by its customer id (the portal's `customerIdentifier`); a **known driver** is one you named.
+The account charging on a socket, known by its customer id (the portal's `customerIdentifier`); a **known driver** is one you named. Learned from any push or charger detail that carries one; forgotten only when the socket is free.
 _Avoid_: user, customer (alone), owner
+
+**Lookup**:
+Reading a charger's detail for the driver of a socket in session (in use past preparing) that no push named. Once per session, found or not; found nothing shows as `none`.
+_Avoid_: driver refresh
 
 **Session watch**:
 Repeatedly asking the portal for your session after an own start begins charging, until it appears.

@@ -37,7 +37,6 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DETAIL_REFRESH,
     DOMAIN,
-    DRIVER_NONE,
     EVENT_COMMAND_RESULT,
     HISTORY_LOOKBACK,
     PUSH_POLL_INTERVAL_SECONDS,
@@ -49,7 +48,6 @@ from .const import (
     WALLET_REFRESH,
 )
 from .driivz.client import DriivzDriverClient
-from .driivz.const import IN_USE_STATUSES, STATUS_AVAILABLE, STATUS_PREPARING
 from .driivz.exceptions import AuthError, DriivzError, RateLimitError
 from .driivz.models import (
     EstimatePush,
@@ -62,6 +60,7 @@ from .driivz.models import (
     Wallet,
     parse_push,
 )
+from .drivers import DRIVER_NONE, Drivers
 from .layout import site_subentries, what_a_reload_reads
 from .session_tracker import (
     ActiveSession,
@@ -90,7 +89,7 @@ class MerData:
     station_ids: tuple[int, ...] = ()
     # Live statuses, per station id.
     stations: Mapping[int, Station] = field(default_factory=dict)
-    # Hourly detail (names, model, prices), per station id.
+    # Hourly detail (names, model, prices), per station id; without customer ids (see Drivers).
     details: Mapping[int, Station] = field(default_factory=dict)
     notify_subscriptions: Mapping[int, bool] = field(default_factory=dict)
     # What this account may do on each socket, per socket id. Empty until read.
@@ -108,26 +107,25 @@ class MerData:
     push_connected_since: datetime | None = None
     # Last successful poll (skipped cycles do not count).
     last_poll_at: datetime | None = None
-    # Who is charging on the configured chargers' sockets: socket id -> customer id.
+    # Who is charging on the configured chargers' sockets: socket id -> customer id, or
+    # "none" once a lookup found none. See `Drivers`.
     drivers: Mapping[int, str] = field(default_factory=dict)
     # The names you gave customer ids (the Known drivers option): customer id -> name.
     known_drivers: Mapping[str, str] = field(default_factory=dict)
-    # Sockets in a session whose charger detail was read since it began, found or not.
-    drivers_looked_up: frozenset[int] = frozenset()
 
     def driver_id(self, socket_id: int) -> str | None:
         """The customer id charging on the socket; "none" if the portal has none.
 
         None while it isn't known yet, or the socket isn't in a session.
         """
-        if (customer_id := self.drivers.get(socket_id)) is not None:
-            return customer_id
-        return DRIVER_NONE if socket_id in self.drivers_looked_up else None
+        return self.drivers.get(socket_id)
 
     def driver_name(self, socket_id: int) -> str | None:
         """Your name for whoever is charging on the socket, if you gave one."""
         customer_id = self.drivers.get(socket_id)
-        return self.known_drivers.get(customer_id) if customer_id else None
+        if customer_id is None or customer_id == DRIVER_NONE:
+            return None
+        return self.known_drivers.get(customer_id)
 
     @property
     def currency(self) -> str:
@@ -227,10 +225,9 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
         self._wallet: Wallet | None = None
         self._last_transaction: Transaction | None = None
         self._customer_id: int | None = None
-        # Who is charging on each socket of the configured chargers; see `_learn_drivers`.
-        self._drivers: dict[int, str] = {}
-        # In-use sockets whose charger detail was read this session, found or not.
-        self._drivers_looked_up: set[int] = set()
+        # Who is charging on each socket of the configured chargers: fed every status taken
+        # and every detail read; says which chargers need a lookup.
+        self._drivers = Drivers()
         self.known_drivers: dict[str, str] = dict(entry.options.get(CONF_KNOWN_DRIVERS, {}))
         # The entry as this setup read it; see `reads_same`.
         self._setup_from = what_a_reload_reads(entry)
@@ -324,9 +321,8 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
             push_connected=self._push_connected,
             push_connected_since=self._push_connected_since,
             last_poll_at=self._last_poll_at,
-            drivers=self._drivers,
+            drivers=self._drivers.answers,
             known_drivers=self.known_drivers,
-            drivers_looked_up=frozenset(self._drivers_looked_up),
         )
 
     @staticmethod
@@ -447,30 +443,9 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
         lookups = [
             station_id
             for station_id in self.station_ids
-            if station_id in stations and self._driver_unknown(stations[station_id])
+            if station_id in stations and self._drivers.needs_lookup(stations[station_id])
         ]
         return [*lookups, *(s for s in due if s not in lookups)][:1]
-
-    def _driver_unknown(self, station: Station) -> bool:
-        """Whether a session on the charger has no known driver and no lookup yet."""
-        return any(
-            _in_session(s) and s.id not in self._drivers and s.id not in self._drivers_looked_up
-            for s in station.sockets
-        )
-
-    def _learn_drivers(self, customer_ids: Mapping[int, str]) -> None:
-        """Record who is charging where; detail and pushes both report it."""
-        if customer_ids:
-            self._drivers = {**self._drivers, **customer_ids}
-
-    def _forget_drivers(self, socket_ids: set[int]) -> None:
-        """A free socket's session is over, and the next one may be anyone's.
-
-        Only free counts: a fault or out of service mid-session keeps its driver.
-        """
-        if socket_ids & self._drivers.keys():
-            self._drivers = {k: v for k, v in self._drivers.items() if k not in socket_ids}
-        self._drivers_looked_up -= socket_ids
 
     async def _refresh_account(self, now: datetime) -> None:
         """Fetch wallet and history, then commit both atomically.
@@ -517,12 +492,7 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
         async with self._notify_lock:
             subscribed = await self.client.is_subscribed_to_availability(station_id)
             self._notify = {**self._notify, station_id: subscribed}
-        self._details = {**self._details, station_id: detail}
-        self._forget_drivers({s.id for s in detail.sockets if s.status == STATUS_AVAILABLE})
-        self._learn_drivers(
-            {s.id: s.customer_id for s in detail.sockets if s.customer_id and s.is_in_use}
-        )
-        self._drivers_looked_up |= {s.id for s in detail.sockets if _in_session(s)}
+        self._details = {**self._details, station_id: self._drivers.read(detail)}
 
     def _check_rate_limit(self, now: datetime) -> None:
         remaining = self.client.rate_limit_remaining
@@ -708,8 +678,8 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
 
         Keeps the configured chargers' statuses: a `complete` poll replaces them, anything
         else is merged; other chargers only reach the session tracker. A status change
-        re-reads its charger's capabilities. Drivers: a push's are learned, a free socket's
-        forgotten. Returns the tracker's intents; the caller publishes, then executes them.
+        re-reads its charger's capabilities, and every reading goes to Drivers. Returns the
+        tracker's intents; the caller publishes, then executes them.
         """
         if isinstance(reading, StatusPush):
             before = self._stations.get(reading.station_id)
@@ -721,9 +691,7 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
             customer_ids = {}
         previous = self._stations
         self._stations = taken if complete else {**previous, **taken}
-        ours = {s.id for station in taken.values() for s in station.sockets}
-        self._learn_drivers({k: v for k, v in customer_ids.items() if k in ours})
-        self._forget_drivers(_free_sockets(taken))
+        self._drivers.seen(taken, customer_ids)
         for station_id, station in taken.items():
             old = previous.get(station_id)
             if old is None or _socket_statuses(old) != _socket_statuses(station):
@@ -935,15 +903,6 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
             self._publish()
             self._push_event.set()
         self._execute(intents)
-
-
-def _in_session(socket: Socket) -> bool:
-    """In use past preparing: a driver has authenticated, so the portal can say who."""
-    return socket.status in IN_USE_STATUSES - {STATUS_PREPARING}
-
-
-def _free_sockets(stations: Mapping[int, Station]) -> set[int]:
-    return {s.id for station in stations.values() for s in station.sockets if s.is_available}
 
 
 def _socket_statuses(station: Station) -> tuple[tuple[int, str], ...]:

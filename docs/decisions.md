@@ -779,3 +779,21 @@ start had greyed the button, so it said "Too late" over a start that worked.
 - The action catching the button's exceptions and reading Last command back: hunting again.
 
 **Cost if wrong.** Two public actions to keep. The button and event are unchanged.
+
+## 2026-12-09: one Drivers module
+
+**What happened.** The Driver rules (2026-11-25, 2026-11-26) were spread over coordinator
+fields and inline writes with three filters: detail learned on in use (preparing too),
+lookups used in session (past preparing), and a kept detail still carried its ids, stale
+after the session, in diagnostics.
+
+**Decision.** `drivers.py`, pure like the session tracker. `_take_statuses` feeds it every
+reading (`seen`), the detail refresh every detail (`read`, which returns the detail without
+ids to keep); `_stations_due` asks `needs_lookup(charger)`; the snapshot carries its
+`answers`, socket → id or `none` (one field, was two).
+- Learned: any id a push or detail carries, whatever the status (was in use, for detail).
+- Forgotten: free only. In session: in use past preparing, for lookups only.
+- Looked-up marks use the detail's own statuses; the lookup queue the polled ones.
+
+**Cost if wrong.** A detail with an id on a faulted socket now names it, as a push would.
+Internal otherwise; `driver_id`/`driver` unchanged.

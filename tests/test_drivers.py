@@ -1,4 +1,4 @@
-"""Who is charging on a socket: the `driver_id` and `driver` socket status attributes."""
+"""Who is charging on a socket: the Drivers module, then its wiring to the status sensors."""
 
 from __future__ import annotations
 
@@ -9,9 +9,139 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mer.const import CONF_KNOWN_DRIVERS
+from custom_components.mer.driivz.models import Socket, Station
+from custom_components.mer.drivers import DRIVER_NONE, Drivers
 from tests.fake_portal import FakePortal
 from tests.helpers import fast_commands, setup_integration
 from tests.test_sensor import state_by_unique_id
+
+CHARGER, LEFT, RIGHT = 6042, 11243, 11244
+
+
+def charger(
+    left: str = "AVAILABLE", right: str = "AVAILABLE", left_id: str | None = None
+) -> Station:
+    """Charger A with its two sockets' statuses, and the left one's id as a detail carries it."""
+    return Station(
+        id=CHARGER,
+        caption="Charger A",
+        sockets=(
+            Socket(id=LEFT, status=left, customer_id=left_id),
+            Socket(id=RIGHT, status=right),
+        ),
+    )
+
+
+def seen(drivers: Drivers, station: Station, pushed: dict[int, str] | None = None) -> None:
+    drivers.seen({station.id: station}, pushed or {})
+
+
+def test_a_pushed_id_is_the_driver_on_our_sockets_only() -> None:
+    drivers = Drivers()
+    seen(drivers, charger(left="CHARGING"), {LEFT: "900001", 99999: "900002"})
+    assert drivers.answers == {LEFT: "900001"}
+
+
+def test_only_a_free_socket_forgets_its_driver() -> None:
+    drivers = Drivers()
+    seen(drivers, charger(left="CHARGING"), {LEFT: "900001"})
+    for status in ("CHARGING", "FAULTED", "UNAVAILABLE", "UNKNOWN", "FINISHING"):
+        seen(drivers, charger(left=status))  # pushes mostly carry no id: nothing changes
+        assert drivers.answers == {LEFT: "900001"}, status
+    seen(drivers, charger(left="AVAILABLE"))
+    assert drivers.answers == {}
+
+
+def test_a_push_naming_a_free_socket_leaves_it_free() -> None:
+    drivers = Drivers()
+    seen(drivers, charger(), {LEFT: "900001"})
+    assert drivers.answers == {}
+
+
+@pytest.mark.parametrize(
+    ("left", "left_id", "driver"),
+    [
+        ("CHARGING", "900001", "900001"),
+        # Read and not there: started without a Mer account.
+        ("CHARGING", None, DRIVER_NONE),
+        ("PAUSED", None, DRIVER_NONE),
+        ("FINISHING", None, DRIVER_NONE),
+        # Preparing: no one has authenticated, so no one to find yet.
+        ("PREPARING", None, None),
+        # Any id the detail carries is learned, as from a push.
+        ("PREPARING", "900001", "900001"),
+        ("FAULTED", "900001", "900001"),
+        ("FAULTED", None, None),
+        ("AVAILABLE", None, None),
+    ],
+)
+def test_the_charger_detail_names_the_driver_or_none(
+    left: str, left_id: str | None, driver: str | None
+) -> None:
+    drivers = Drivers()
+    drivers.read(charger(left=left, left_id=left_id))
+    assert drivers.answers.get(LEFT) == driver
+    assert RIGHT not in drivers.answers
+
+
+def test_a_free_socket_in_the_detail_forgets_its_driver() -> None:
+    drivers = Drivers()
+    seen(drivers, charger(left="CHARGING"), {LEFT: "900001"})
+    drivers.read(charger())
+    assert drivers.answers == {}
+
+
+def test_a_pushed_id_replaces_none_and_free_clears_both() -> None:
+    drivers = Drivers()
+    drivers.read(charger(left="CHARGING"))
+    seen(drivers, charger(left="CHARGING"), {LEFT: "900001"})
+    assert drivers.answers == {LEFT: "900001"}
+    seen(drivers, charger())
+    assert drivers.answers == {}
+
+
+@pytest.mark.parametrize(
+    ("left", "needs_lookup"),
+    [
+        ("CHARGING", True),
+        ("OCCUPIED", True),
+        ("FINISHING", True),
+        ("PREPARING", False),
+        ("FAULTED", False),
+        ("AVAILABLE", False),
+    ],
+)
+def test_a_session_with_no_driver_needs_a_lookup(left: str, needs_lookup: bool) -> None:
+    drivers = Drivers()
+    seen(drivers, charger(left=left))
+    assert drivers.needs_lookup(charger(left=left)) is needs_lookup
+
+
+def test_a_lookup_is_once_per_session_found_or_not() -> None:
+    drivers = Drivers()
+    session = charger(left="CHARGING")
+    drivers.read(charger(left="PREPARING"))  # the hourly read before anyone authenticated
+    assert drivers.needs_lookup(session)
+    drivers.read(session)
+    assert not drivers.needs_lookup(session)
+    seen(drivers, charger())  # free: the next session is a new one
+    assert drivers.needs_lookup(session)
+
+
+def test_a_pushed_driver_needs_no_lookup() -> None:
+    drivers = Drivers()
+    seen(drivers, charger(left="CHARGING"), {LEFT: "900001"})
+    assert not drivers.needs_lookup(charger(left="CHARGING"))
+    assert drivers.needs_lookup(charger(left="CHARGING", right="CHARGING"))
+
+
+def test_the_detail_is_kept_without_its_ids() -> None:
+    """Drivers is the one place they live: a stored detail's would go stale."""
+    kept = Drivers().read(charger(left="CHARGING", right="CHARGING", left_id="900001"))
+    assert kept == charger(left="CHARGING", right="CHARGING")
+
+
+# ----- wiring: the socket status sensors' `driver_id` and `driver` -----------------------
 
 
 @pytest.fixture
@@ -21,6 +151,7 @@ def live(portal: FakePortal) -> FakePortal:
 
 
 async def _settle(hass: HomeAssistant) -> None:
+    """Let the fake websocket deliver what it was pushed."""
     for _ in range(3):
         await asyncio.sleep(0)
     await hass.async_block_till_done()
@@ -35,15 +166,7 @@ def _detail_reads(portal: FakePortal, station_id: int) -> int:
     return sum(1 for call in portal.calls["find_station_by_id"] if call[0] == station_id)
 
 
-async def test_driver_is_read_from_the_charger_detail(
-    hass: HomeAssistant, mock_config_entry: MockConfigEntry, portal: FakePortal
-) -> None:
-    await setup_integration(hass, mock_config_entry)
-    assert _driver(hass, mock_config_entry, 11241) == ("100001", None)
-    assert _driver(hass, mock_config_entry, 11242) == (None, None)
-
-
-async def test_known_driver_is_named(
+async def test_the_detail_driver_shows_with_your_name_for_them(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry, portal: FakePortal
 ) -> None:
     mock_config_entry.add_to_hass(hass)
@@ -53,9 +176,10 @@ async def test_known_driver_is_named(
     )
     await setup_integration(hass, mock_config_entry)
     assert _driver(hass, mock_config_entry, 11241) == ("100001", "Sam")
+    assert _driver(hass, mock_config_entry, 11242) == (None, None)
 
 
-async def test_pushed_driver_shows_at_once_and_goes_when_the_socket_is_free(
+async def test_a_pushed_driver_shows_at_once_and_goes_when_the_socket_is_free(
     hass: HomeAssistant, mock_config_entry: MockConfigEntry, live: FakePortal
 ) -> None:
     await setup_integration(hass, mock_config_entry)
@@ -88,67 +212,20 @@ async def test_a_stop_seen_by_its_own_poll_clears_the_driver(
     assert _driver(hass, mock_config_entry, 11243) == (None, None)
 
 
-async def test_a_fault_mid_session_keeps_the_driver(
-    hass: HomeAssistant, mock_config_entry: MockConfigEntry, live: FakePortal
+async def test_unpushed_drivers_are_looked_up_at_the_next_poll_once(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, portal: FakePortal
 ) -> None:
-    """Pushes mostly carry no customer id; only a free socket ends the session's driver."""
+    """Every charger's hourly detail is fresh from setup; the lookup reads it anyway."""
     await setup_integration(hass, mock_config_entry)
-    await _settle(hass)
-    live.take(11243, status="CHARGING", driver="100002")
-    live.take(11243, status="FAULTED")
-    live.take(11243, status="CHARGING")
-    await _settle(hass)
-    assert _driver(hass, mock_config_entry, 11243) == ("100002", None)
-
-
-async def test_unpushed_driver_is_looked_up_once_per_session(
-    hass: HomeAssistant, mock_config_entry: MockConfigEntry, live: FakePortal
-) -> None:
-    await setup_integration(hass, mock_config_entry)
-    await _settle(hass)
     coordinator = mock_config_entry.runtime_data
-    reads = _detail_reads(live, 6042)
+    reads = _detail_reads(portal, 6042)
 
-    # Preparing: no one has authenticated yet, so there is no one to look up, and a detail
-    # read then (the hourly one) doesn't count as the session's lookup.
-    live.take(11243, status="PREPARING")
+    portal.take(11243, status="CHARGING", driver="100003", pushed=False)
+    portal.take(11244, status="CHARGING", pushed=False)  # no Mer account
     await coordinator.async_refresh()
-    assert _detail_reads(live, 6042) == reads
-    await coordinator._refresh_station(6042)
-    reads += 1
-    assert _driver(hass, mock_config_entry, 11243) == (None, None)
-
-    live.take(11243, status="CHARGING", driver="100003", pushed=False)
-    await _settle(hass)
-    await coordinator.async_refresh()
-    await hass.async_block_till_done()
-    assert _detail_reads(live, 6042) == reads + 1
+    assert _detail_reads(portal, 6042) == reads + 1
     assert _driver(hass, mock_config_entry, 11243) == ("100003", None)
+    assert _driver(hass, mock_config_entry, 11244) == ("none", None)
 
-    # Found: no more lookups this session.
     await coordinator.async_refresh()
-    assert _detail_reads(live, 6042) == reads + 1
-
-
-async def test_a_lookup_that_finds_no_one_says_none_and_is_not_repeated(
-    hass: HomeAssistant, mock_config_entry: MockConfigEntry, live: FakePortal
-) -> None:
-    await setup_integration(hass, mock_config_entry)
-    await _settle(hass)
-    coordinator = mock_config_entry.runtime_data
-    reads = _detail_reads(live, 6042)
-
-    live.take(11243, status="CHARGING", pushed=False)
-    await coordinator.async_refresh()
-    await coordinator.async_refresh()
-    assert _detail_reads(live, 6042) == reads + 1
-    # Read and not there: started without a Mer account.
-    assert _driver(hass, mock_config_entry, 11243) == ("none", None)
-
-    # A push naming them later still wins; free clears it.
-    live.take(11243, status="CHARGING", driver="100004")
-    await _settle(hass)
-    assert _driver(hass, mock_config_entry, 11243) == ("100004", None)
-    live.free(11243)
-    await _settle(hass)
-    assert _driver(hass, mock_config_entry, 11243) == (None, None)
+    assert _detail_reads(portal, 6042) == reads + 1
