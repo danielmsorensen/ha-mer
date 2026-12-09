@@ -259,6 +259,31 @@ async def test_refresh_now_rereads_start_capabilities(
     assert hass.states.get(entity_id_for(hass, uid)).state != "unavailable"
 
 
+async def test_a_stop_seen_by_its_own_poll_rereads_start_capabilities(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, portal: FakePortal
+) -> None:
+    """Push down, the stop's poll is first to see the socket free; capabilities still follow.
+
+    Before, the command poll stored the new statuses without a re-read, and the next poll
+    then saw no change, so the start button kept capabilities read before the stop.
+    """
+    portal.charge(11243)
+    portal.capabilities = {11244: caps(set(), {"START_CHARGE_FROM_SERVER": "NO_PERMISSION"})}
+    await setup_integration(hass, mock_config_entry)
+    fast_commands(mock_config_entry)
+    eid = mock_config_entry.entry_id
+    uid = f"{eid}_socket_11244_start_charge"
+    assert hass.states.get(entity_id_for(hass, uid)).state == "unavailable"
+
+    portal.capabilities = {11244: caps({"START_CHARGE_FROM_SERVER"})}
+    portal.free(11243)  # the charger stops at once; the stop's poll sees it
+    await press(hass, entity_id_for(hass, f"{eid}_station_6042_stop_charge"))
+    await hass.async_block_till_done()
+    await mock_config_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id_for(hass, uid)).state != "unavailable"
+
+
 async def test_socket_status_says_your_own_start(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,

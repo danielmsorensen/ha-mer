@@ -961,6 +961,10 @@ class _CommandChanges:
             station = found[0] if found else None
         polled = await c._fetch_active()
         if station is not None:
+            c._forget_drivers(_free_sockets({station.id: station}))
+            previous = c._stations.get(station.id)
+            if previous is None or _socket_statuses(previous) != _socket_statuses(station):
+                c._schedule_capabilities(station.id)
             c._stations = {**c._stations, station.id: station}
         intents = c._observe(Polled(polled, c._stations))
         c._publish()

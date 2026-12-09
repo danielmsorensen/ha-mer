@@ -10,7 +10,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mer.const import CONF_KNOWN_DRIVERS
 from tests.fake_portal import FakePortal
-from tests.helpers import setup_integration
+from tests.helpers import fast_commands, setup_integration
 from tests.test_sensor import state_by_unique_id
 
 
@@ -69,6 +69,22 @@ async def test_pushed_driver_shows_at_once_and_goes_when_the_socket_is_free(
 
     live.free(11243)
     await _settle(hass)
+    assert _driver(hass, mock_config_entry, 11243) == (None, None)
+
+
+async def test_a_stop_seen_by_its_own_poll_clears_the_driver(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, portal: FakePortal
+) -> None:
+    """Push down, the stop's poll is first to see the socket free; its driver goes then."""
+    portal.charge(11243)
+    portal.drivers[11243] = "100009"
+    await setup_integration(hass, mock_config_entry)
+    fast_commands(mock_config_entry)
+    assert _driver(hass, mock_config_entry, 11243) == ("100009", None)
+
+    portal.free(11243)  # the charger stops at once; the stop's poll sees it
+    await mock_config_entry.runtime_data.async_stop_charge(6042, 11243)
+    await hass.async_block_till_done()
     assert _driver(hass, mock_config_entry, 11243) == (None, None)
 
 
