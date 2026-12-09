@@ -32,14 +32,21 @@ def account_identifier(entry_id: str) -> tuple[str, str]:
     return (DOMAIN, f"account_{entry_id}")
 
 
+def account_device_fields(entry_id: str) -> dict[str, Any]:
+    """The account device, which charger devices hang off, as registry fields.
+
+    A plain dict: unpacking a `DeviceInfo` is deprecated now that it is a dataclass.
+    """
+    return {
+        "identifiers": {account_identifier(entry_id)},
+        "name": "Mer account",
+        "manufacturer": "Mer",
+        "model": "Driver account",
+    }
+
+
 def account_device_info(entry_id: str) -> DeviceInfo:
-    """The account device, which charger devices hang off."""
-    return DeviceInfo(
-        identifiers={account_identifier(entry_id)},
-        name="Mer account",
-        manufacturer="Mer",
-        model="Driver account",
-    )
+    return DeviceInfo(**account_device_fields(entry_id))
 
 
 def station_identifier(station_id: int) -> tuple[str, str]:

@@ -28,7 +28,7 @@ from .const import (
     SUBENTRY_TYPE_SITE,
 )
 from .coordinator import MerConfigEntry, MerCoordinator
-from .layout import account_device_info, is_station_identifier, site_unique_id, station_identifier
+from .layout import account_device_fields, is_station_identifier, site_unique_id, station_identifier
 from .services import async_setup_services
 
 _LOGGER = logging.getLogger(__name__)
@@ -74,7 +74,7 @@ def _async_register_account_device(hass: HomeAssistant, entry: MerConfigEntry) -
     the registry when the platforms compose their device info.
     """
     dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id, **account_device_info(entry.entry_id)
+        config_entry_id=entry.entry_id, **account_device_fields(entry.entry_id)
     )
 
 
