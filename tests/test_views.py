@@ -15,7 +15,7 @@ from custom_components.mer.driivz.const import (
     OP_START_CHARGE,
     OP_START_CHARGE_NOW,
 )
-from custom_components.mer.driivz.models import SocketCapabilities, Transaction
+from custom_components.mer.driivz.models import SocketCapabilities, Transaction, Wallet
 from custom_components.mer.entity import (
     START_CHARGE_KEY,
     session_view,
@@ -98,6 +98,15 @@ def test_start_allowed_follows_status_then_capabilities() -> None:
         allowed=frozenset(), denied={OP_START_CHARGE: DENIED_FOR_SOCKET_STATE}
     )
     assert snapshot(capabilities={11243: stale}).start_allowed(free) is True
+
+
+def test_account_currency_from_wallet_then_history_then_gbp() -> None:
+    wallet = Wallet.from_dict({"accountBalance": 1.0, "currency": "EUR"})
+    last = snapshot().last_transaction
+    assert last is not None
+    assert snapshot(wallet=wallet).currency == "EUR"
+    assert snapshot(last_transaction=replace(last, currency="EUR")).currency == "EUR"
+    assert snapshot(last_transaction=None).currency == "GBP"
 
 
 def test_snapshot_is_immutable() -> None:

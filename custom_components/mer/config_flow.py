@@ -52,6 +52,7 @@ from .const import (
 from .driivz.client import DriivzDriverClient
 from .driivz.exceptions import AuthError, DriivzError
 from .driivz.models import Bounds, Site, Station
+from .layout import configured_station_ids, site_subentries, site_unique_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -96,20 +97,6 @@ USER_SCHEMA = vol.Schema(
 REAUTH_SCHEMA = vol.Schema(
     {vol.Required(CONF_PASSWORD): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))}
 )
-
-
-def site_subentries(entry: ConfigEntry) -> list[ConfigSubentry]:
-    """The entry's charging-site subentries, in the order they were added."""
-    return [s for s in entry.subentries.values() if s.subentry_type == SUBENTRY_TYPE_SITE]
-
-
-def configured_station_ids(entry: ConfigEntry) -> list[int]:
-    """Every monitored station id across all sites, in the order they were added."""
-    return [int(i) for s in site_subentries(entry) for i in s.data[CONF_STATION_IDS]]
-
-
-def site_unique_id(site_id: int) -> str:
-    return f"site_{site_id}"
 
 
 async def _login(

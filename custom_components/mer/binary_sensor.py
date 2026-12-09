@@ -16,7 +16,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import MerConfigEntry, MerCoordinator, MerData
-from .entity import MerAccountEntity, MerStationEntity, session_view, socket_label
+from .entity import (
+    MerAccountEntity,
+    MerStationEntity,
+    place_view,
+    session_view,
+    socket_label,
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -43,12 +49,11 @@ def _charging_attributes(data: MerData) -> dict[str, Any]:
     if ended is not None:
         return {**session_view(data, ended.session), "ended_at": ended.ended_at.isoformat()}
     last = data.last_transaction
+    if last is None:
+        return {**place_view(None, None, None, None), "ended_at": None}
     return {
-        "charger": last.display_name if last else None,
-        "socket": None,
-        "station_id": last.station_id if last else None,
-        "socket_id": None,
-        "ended_at": last.stopped_at.isoformat() if last and last.stopped_at else None,
+        **place_view(last.display_name, None, last.station_id, None),
+        "ended_at": last.stopped_at.isoformat() if last.stopped_at else None,
     }
 
 

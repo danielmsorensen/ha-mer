@@ -35,6 +35,7 @@ from .const import (
     CONF_KNOWN_DRIVERS,
     CONF_SCAN_INTERVAL,
     CONF_STATION_IDS,
+    DEFAULT_CURRENCY,
     DEFAULT_SCAN_INTERVAL,
     DETAIL_REFRESH,
     DOMAIN,
@@ -47,7 +48,6 @@ from .const import (
     PUSH_SILENCE_TIMEOUT_SECONDS,
     RATE_LIMIT_SKIP_THRESHOLD,
     RATE_LIMIT_WARN_INTERVAL,
-    SUBENTRY_TYPE_SITE,
     WALLET_REFRESH,
 )
 from .driivz.client import DriivzDriverClient
@@ -64,6 +64,7 @@ from .driivz.models import (
     Wallet,
     parse_push,
 )
+from .layout import site_subentries, what_a_reload_reads
 from .session_tracker import (
     ActiveSession,
     CommandFinished,
@@ -129,6 +130,15 @@ class MerData:
         """Your name for whoever is charging on the socket, if you gave one."""
         customer_id = self.drivers.get(socket_id)
         return self.known_drivers.get(customer_id) if customer_id else None
+
+    @property
+    def currency(self) -> str:
+        """The account's currency: the wallet's, else the last charge's, else the default."""
+        if self.wallet and self.wallet.currency:
+            return self.wallet.currency
+        if self.last_transaction and self.last_transaction.currency:
+            return self.last_transaction.currency
+        return DEFAULT_CURRENCY
 
     def held_back(self, socket_id: int) -> bool:
         """Free, but held back since your last session ended; never while a session runs."""
@@ -200,11 +210,7 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
         self.last_push_at: datetime | None = None
         # One subentry per charging site, listing its monitored chargers. Any change
         # reloads the entry (see __init__), so these are fixed for the coordinator's life.
-        self.site_subentries: list[ConfigSubentry] = [
-            subentry
-            for subentry in entry.subentries.values()
-            if subentry.subentry_type == SUBENTRY_TYPE_SITE
-        ]
+        self.site_subentries: list[ConfigSubentry] = site_subentries(entry)
         self._station_subentry: dict[int, ConfigSubentry] = {
             int(station_id): subentry
             for subentry in self.site_subentries
@@ -228,8 +234,8 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
         # In-use sockets whose charger detail was read this session, found or not.
         self._drivers_looked_up: set[int] = set()
         self.known_drivers: dict[str, str] = dict(entry.options.get(CONF_KNOWN_DRIVERS, {}))
-        # The entry as this setup read it; see `_async_entry_updated` in __init__.
-        self.setup_from: dict[str, Any] | None = None
+        # The entry as this setup read it; see `reads_same`.
+        self._setup_from = what_a_reload_reads(entry)
         self._last_command: CommandResult | None = None
         self._push_connected = False
         self._push_connected_since: datetime | None = None
@@ -676,6 +682,10 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
         station = self._snapshot().station(station_id) if station_id is not None else None
         active = self._tracker.active
         return View(station, active.socket_id if active else None)
+
+    def reads_same(self, entry: ConfigEntry) -> bool:
+        """Whether the entry still holds what this setup read, so a change needs no reload."""
+        return self._setup_from == what_a_reload_reads(entry)
 
     @callback
     def async_set_known_drivers(self, known: Mapping[str, str]) -> None:

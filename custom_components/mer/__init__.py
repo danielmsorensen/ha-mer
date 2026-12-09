@@ -19,13 +19,13 @@ from .const import (
     CONF_SITE_NAME,
     CONF_STATION_IDS,
     DEFAULT_BASE_URL,
-    DOMAIN,
     LEGACY_CONF_STATION_ID,
     LEGACY_SUBENTRY_TYPE_CHARGER,
     PLATFORMS,
     SUBENTRY_TYPE_SITE,
 )
 from .coordinator import MerConfigEntry, MerCoordinator
+from .layout import account_device_info, is_station_identifier, site_unique_id, station_identifier
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,7 +45,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: MerConfigEntry) -> bool:
         entry.data.get(CONF_BASE_URL, DEFAULT_BASE_URL),
     )
     coordinator = MerCoordinator(hass, entry, client)
-    coordinator.setup_from = _what_a_reload_reads(entry)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     _async_register_account_device(hass, entry)
@@ -63,11 +62,7 @@ def _async_register_account_device(hass: HomeAssistant, entry: MerConfigEntry) -
     the registry when the platforms compose their device info.
     """
     dr.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id,
-        identifiers={(DOMAIN, f"account_{entry.entry_id}")},
-        name="Mer account",
-        manufacturer="Mer",
-        model="Driver account",
+        config_entry_id=entry.entry_id, **account_device_info(entry.entry_id)
     )
 
 
@@ -80,28 +75,10 @@ def _async_remove_unmonitored_chargers(
     charger leaves the subentry in place, so its device is removed here.
     """
     registry = dr.async_get(hass)
-    monitored = {f"station_{sid}" for sid in coordinator.station_ids}
+    monitored = {station_identifier(sid) for sid in coordinator.station_ids}
     for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
-        for domain, identifier in device.identifiers:
-            if (
-                domain == DOMAIN
-                and identifier.startswith("station_")
-                and identifier not in monitored
-            ):
-                registry.async_remove_device(device.id)
-                break
-
-
-def _what_a_reload_reads(entry: MerConfigEntry) -> dict[str, Any]:
-    """The entry as setup reads it, less the known drivers, which apply in place."""
-    return {
-        "data": dict(entry.data),
-        "options": {k: v for k, v in entry.options.items() if k != CONF_KNOWN_DRIVERS},
-        "subentries": {
-            subentry_id: (s.subentry_type, s.title, dict(s.data))
-            for subentry_id, s in entry.subentries.items()
-        },
-    }
+        if any(is_station_identifier(i) and i not in monitored for i in device.identifiers):
+            registry.async_remove_device(device.id)
 
 
 async def _async_entry_updated(hass: HomeAssistant, entry: MerConfigEntry) -> None:
@@ -114,7 +91,7 @@ async def _async_entry_updated(hass: HomeAssistant, entry: MerConfigEntry) -> No
     if (
         entry.state is ConfigEntryState.LOADED
         and coordinator is not None
-        and coordinator.setup_from == _what_a_reload_reads(entry)
+        and coordinator.reads_same(entry)
     ):
         coordinator.async_set_known_drivers(entry.options.get(CONF_KNOWN_DRIVERS, {}))
         return
@@ -162,7 +139,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: MerConfigEntry) -> boo
                     data=MappingProxyType(site),
                     subentry_type=SUBENTRY_TYPE_SITE,
                     title=site[CONF_SITE_NAME],
-                    unique_id=f"site_{site[CONF_SITE_ID]}",
+                    unique_id=site_unique_id(site[CONF_SITE_ID]),
                 ),
             )
         hass.config_entries.async_update_entry(entry, version=3)

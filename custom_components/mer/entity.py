@@ -12,10 +12,11 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityDescription
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import CONF_BASE_URL, DOMAIN
 from .coordinator import ActiveSession, MerCoordinator, MerData
 from .driivz.const import STATUS_UNKNOWN, STATUSES
 from .driivz.models import Socket, Station, clean_caption
+from .layout import account_device_info, account_identifier, station_identifier
 
 STATUS_OPTIONS: list[str] = [status.lower() for status in STATUSES]
 
@@ -74,14 +75,21 @@ def session_view(data: MerData, session: ActiveSession) -> dict[str, Any]:
         if charger is None and station is not None:
             charger = station.display_name
         socket = data.socket(session.station_id, session.socket_id)
-    return {
-        "charger": charger,
-        "socket": socket_label(socket)
+    return place_view(
+        charger,
+        socket_label(socket)
         if socket is not None
         else session.socket_name or f"Socket {session.socket_id}",
-        "station_id": session.station_id,
-        "socket_id": session.socket_id,
-    }
+        session.station_id,
+        session.socket_id,
+    )
+
+
+def place_view(
+    charger: str | None, socket: str | None, station_id: int | None, socket_id: int | None
+) -> dict[str, Any]:
+    """The session view's keys, for a place known only in part (e.g. from history)."""
+    return {"charger": charger, "socket": socket, "station_id": station_id, "socket_id": socket_id}
 
 
 class MerEntity(CoordinatorEntity[MerCoordinator]):
@@ -97,9 +105,6 @@ class MerEntity(CoordinatorEntity[MerCoordinator]):
     def entry_id(self) -> str:
         return self.coordinator.config_entry.entry_id
 
-    def account_identifier(self) -> tuple[str, str]:
-        return (DOMAIN, f"account_{self.entry_id}")
-
 
 class MerAccountEntity(MerEntity):
     """Entity attached to the account device."""
@@ -107,12 +112,7 @@ class MerAccountEntity(MerEntity):
     def __init__(self, coordinator: MerCoordinator, description: EntityDescription) -> None:
         super().__init__(coordinator, description)
         self._attr_unique_id = f"{self.entry_id}_account_{description.key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={self.account_identifier()},
-            name="Mer account",
-            manufacturer="Mer",
-            model="Driver account",
-        )
+        self._attr_device_info = account_device_info(self.entry_id)
 
 
 class MerStationEntity(MerEntity):
@@ -126,11 +126,11 @@ class MerStationEntity(MerEntity):
         self._attr_unique_id = f"{self.entry_id}_station_{station_id}_{description.key}"
         station = coordinator.data.station(station_id)
         account_device = dr.async_get(coordinator.hass).async_get_device_by_identifier(
-            self.account_identifier(), self.entry_id
+            account_identifier(self.entry_id), self.entry_id
         )
-        base_url = coordinator.config_entry.data.get("base_url", "")
+        base_url = coordinator.config_entry.data.get(CONF_BASE_URL, "")
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"station_{station_id}")},
+            identifiers={station_identifier(station_id)},
             name=station.display_name if station else f"Charger {station_id}",
             manufacturer="Mer",
             model=station.model_name if station else None,

@@ -20,13 +20,14 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
 
 from .commands import COMMAND_RESULTS
+from .const import DEFAULT_CURRENCY
 from .coordinator import (
     ActiveSession,
     MerConfigEntry,
     MerCoordinator,
     MerData,
 )
-from .driivz.models import Socket, Station, Transaction
+from .driivz.models import Socket, SocketPrice, Station, Transaction
 from .entity import (
     START_CHARGE_KEY,
     STATUS_OPTIONS,
@@ -57,6 +58,8 @@ class MerSocketSensorDescription(SensorEntityDescription):
     value_fn: Callable[[Socket], StateType]
     unit_fn: Callable[[Socket], str | None] | None = None
     attributes_fn: Callable[[MerData, Station, Socket, StartButton], dict[str, Any]] | None = None
+    # Its attributes name the socket's start button, so they are rewritten when it registers.
+    names_start_button: bool = False
 
 
 def _socket_status_attributes(
@@ -90,18 +93,27 @@ def _socket_price_attributes(
     if not socket.prices:
         return {}
     price = socket.prices[0]
+    return _tariff_attributes(price, price.billing_plan_code)
+
+
+def _tariff_attributes(price: SocketPrice | None, billing_plan: str | None) -> dict[str, Any]:
+    """A tariff beside its per-kWh price: plan, fixed price, per-minute rate and fee."""
     return {
-        "billing_plan": price.billing_plan_code,
-        "fixed_price": price.fix_price,
-        "per_minute_rate": price.plug_in_minute_rate,
-        "transaction_fee": price.transaction_fee,
+        "billing_plan": billing_plan,
+        "fixed_price": price.fix_price if price else None,
+        "per_minute_rate": price.plug_in_minute_rate if price else None,
+        "transaction_fee": price.transaction_fee if price else None,
     }
 
 
+def _price_unit(currency: str) -> str:
+    return f"{currency}/kWh"
+
+
 def _socket_price_unit(socket: Socket) -> str:
-    """Return the tariff currency's unit, falling back to the tenant's default."""
+    """The tariff currency's unit, else the tenant's default (not the account's)."""
     currency = socket.prices[0].currency if socket.prices else None
-    return f"{currency}/kWh" if currency else "GBP/kWh"
+    return _price_unit(currency or DEFAULT_CURRENCY)
 
 
 STATION_SENSORS: tuple[MerStationSensorDescription, ...] = (
@@ -129,6 +141,7 @@ SOCKET_SENSORS: tuple[MerSocketSensorDescription, ...] = (
         options=STATUS_OPTIONS,
         value_fn=lambda socket: status_option(socket.status),
         attributes_fn=_socket_status_attributes,
+        names_start_button=True,
     ),
     MerSocketSensorDescription(
         key="price",
@@ -235,14 +248,6 @@ def _last(data: MerData) -> Transaction | None:
     return data.last_transaction
 
 
-def _currency(data: MerData) -> str:
-    if data.wallet and data.wallet.currency:
-        return data.wallet.currency
-    if data.last_transaction and data.last_transaction.currency:
-        return data.last_transaction.currency
-    return "GBP"
-
-
 # The account sensors read `data.active` unconditionally; the charger-device sensors read
 # `data.session_on_station(station_id)`, which is `None` unless the session belongs to that
 # station. Both variants then share these five functions to pull a value out of whichever
@@ -266,20 +271,13 @@ def _session_price_per_kwh(session: ActiveSession | None) -> float | None:
 
 def _session_price_unit(session: ActiveSession | None, data: MerData) -> str:
     currency = session.price.currency if session and session.price else None
-    return f"{currency or _currency(data)}/kWh"
+    return _price_unit(currency or data.currency)
 
 
 def _session_tariff_attributes(session: ActiveSession | None) -> dict[str, Any]:
     if session is None:
         return {}
-    price = session.price
-    return {
-        "tariff": session.tariff,
-        "billing_plan": session.billing_plan,
-        "fixed_price": price.fix_price if price else None,
-        "per_minute_rate": price.plug_in_minute_rate if price else None,
-        "transaction_fee": price.transaction_fee if price else None,
-    }
+    return {"tariff": session.tariff, **_tariff_attributes(session.price, session.billing_plan)}
 
 
 def _session_rate(session: ActiveSession | None) -> float | None:
@@ -291,9 +289,7 @@ def _session_duration(session: ActiveSession | None) -> float | None:
 
 
 def _session_currency(session: ActiveSession | None, data: MerData) -> str:
-    if session and session.currency:
-        return session.currency
-    return _currency(data)
+    return session.currency if session and session.currency else data.currency
 
 
 ACCOUNT_SENSORS: tuple[MerAccountSensorDescription, ...] = (
@@ -372,7 +368,7 @@ ACCOUNT_SENSORS: tuple[MerAccountSensorDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         suggested_display_precision=2,
         value_fn=lambda data: _last(data).cost if _last(data) else None,
-        unit_fn=_currency,
+        unit_fn=lambda data: data.currency,
     ),
     MerAccountSensorDescription(
         key="last_started",
@@ -410,7 +406,7 @@ ACCOUNT_SENSORS: tuple[MerAccountSensorDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         suggested_display_precision=2,
         value_fn=lambda data: data.wallet.balance if data.wallet else None,
-        unit_fn=_currency,
+        unit_fn=lambda data: data.currency,
     ),
 )
 
@@ -611,7 +607,7 @@ class MerSocketSensor(MerSocketEntity, SensorEntity):
         no button to press; it made the blueprint tests flaky in CI.
         """
         await super().async_added_to_hass()
-        if self.entity_description.attributes_fn is not _socket_status_attributes:
+        if not self.entity_description.names_start_button:
             return
         button_unique_id = socket_unique_id(self.entry_id, self.socket_id, START_CHARGE_KEY)
         registry = er.async_get(self.hass)

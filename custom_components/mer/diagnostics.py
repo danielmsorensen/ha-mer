@@ -11,6 +11,7 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
 from .coordinator import MerConfigEntry
+from .driivz.const import OP_START_CHARGE, OP_START_CHARGE_NOW
 
 TO_REDACT = {
     CONF_USERNAME,
@@ -77,14 +78,12 @@ async def async_get_config_entry_diagnostics(
         "start_capabilities": {
             str(socket_id): {
                 "allowed": sorted(
-                    op
-                    for op in caps.allowed
-                    if op in ("START_CHARGE_FROM_SERVER", "START_CHARGE_NOW")
+                    op for op in caps.allowed if op in (OP_START_CHARGE, OP_START_CHARGE_NOW)
                 ),
                 "denied": {
                     op: reason
                     for op, reason in caps.denied.items()
-                    if op in ("START_CHARGE_FROM_SERVER", "START_CHARGE_NOW")
+                    if op in (OP_START_CHARGE, OP_START_CHARGE_NOW)
                 },
             }
             for socket_id, caps in data.capabilities.items()

@@ -29,6 +29,8 @@ LEGACY_SUBENTRY_TYPE_CHARGER = "charger"
 LEGACY_CONF_STATION_ID = "station_id"
 
 DEFAULT_BASE_URL = "https://driver.uk.mer.eco"
+# The UK tenant's currency, for money and price units when the portal names none.
+DEFAULT_CURRENCY = "GBP"
 DEFAULT_SCAN_INTERVAL = 60
 MIN_SCAN_INTERVAL = 30
 MAX_SCAN_INTERVAL = 600
