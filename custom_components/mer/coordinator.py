@@ -280,9 +280,9 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
             if self.station_ids:
                 found = await self.client.find_stations_by_ids(self.station_ids)
                 stations = {s.id: s for s in found}
-                self._forget_drivers(_free_sockets(stations))
-            # Observed before the account refresh, so an end re-reads the history this cycle.
-            self._execute(self._observe(Polled(await self._fetch_active(), stations)))
+            # Taken before the account refresh, so an end re-reads the history this cycle.
+            polled = Polled(await self._fetch_active(), stations)
+            self._execute(self._take_statuses(polled, complete=True))
             if self._due(self._wallet_refreshed, WALLET_REFRESH, now):
                 await self._refresh_optional("account", self._refresh_account(now))
                 self._wallet_refreshed = now
@@ -300,11 +300,6 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
             raise UpdateFailed(str(err)) from err
         self._check_rate_limit(now)
         self._last_poll_at = now
-        for station_id, station in stations.items():
-            previous = self._stations.get(station_id)
-            if previous is None or _socket_statuses(previous) != _socket_statuses(station):
-                self._schedule_capabilities(station_id)
-        self._stations = stations
         return self._snapshot()
 
     def _snapshot(self) -> MerData:
@@ -704,6 +699,37 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
         self.data = self._snapshot()
         self.async_update_listeners()
 
+    def _take_statuses(
+        self, reading: Polled | StatusPush, *, complete: bool = False
+    ) -> tuple[Intent, ...]:
+        """The one way socket statuses come in: a poll, a command's poll or a push.
+
+        Keeps the configured chargers' statuses: a `complete` poll replaces them, anything
+        else is merged; other chargers only reach the session tracker. A status change
+        re-reads its charger's capabilities. Drivers: a push's are learned, a free socket's
+        forgotten. Returns the tracker's intents; the caller publishes, then executes them.
+        """
+        if isinstance(reading, StatusPush):
+            before = self._stations.get(reading.station_id)
+            taken = {before.id: before.with_push(reading)} if before is not None else {}
+            customer_ids = reading.customer_ids
+        else:
+            before = None
+            taken = {i: s for i, s in reading.stations.items() if i in self._station_subentry}
+            customer_ids = {}
+        previous = self._stations
+        self._stations = taken if complete else {**previous, **taken}
+        ours = {s.id for station in taken.values() for s in station.sockets}
+        self._learn_drivers({k: v for k, v in customer_ids.items() if k in ours})
+        self._forget_drivers(_free_sockets(taken))
+        for station_id, station in taken.items():
+            old = previous.get(station_id)
+            if old is None or _socket_statuses(old) != _socket_statuses(station):
+                self._schedule_capabilities(station_id)
+        if isinstance(reading, StatusPush):
+            return self._observe(StatusPushed(reading, before, self._stations))
+        return self._observe(Polled(reading.active, self._stations))
+
     def _observe(self, observation: Observation) -> tuple[Intent, ...]:
         return self._tracker.observe(observation, dt_util.utcnow())
 
@@ -861,18 +887,7 @@ class MerCoordinator(DataUpdateCoordinator[MerData]):
         on_active_socket = active is not None and push.socket_id == active.socket_id
         if push.station_id not in self._stations and not on_active_socket:
             return  # the broadcast covers every charger on the network
-        stations = dict(self._stations)
-        before = stations.get(push.station_id)
-        if before is not None:
-            stations[push.station_id] = before.with_push(push)
-            if _socket_statuses(before) != _socket_statuses(stations[push.station_id]):
-                self._schedule_capabilities(push.station_id)
-            ours = {s.id for s in before.sockets}
-            self._learn_drivers({k: v for k, v in push.customer_ids.items() if k in ours})
-            if push.socket_status == STATUS_AVAILABLE and push.socket_id is not None:
-                self._forget_drivers({push.socket_id})
-        intents = self._observe(StatusPushed(push, before, stations))
-        self._stations = stations
+        intents = self._take_statuses(push)
         self._publish()
         self._push_event.set()
         self._execute(intents)
@@ -960,13 +975,7 @@ class _CommandChanges:
             found = await c.client.find_stations_by_ids([station_id])
             station = found[0] if found else None
         polled = await c._fetch_active()
-        if station is not None:
-            c._forget_drivers(_free_sockets({station.id: station}))
-            previous = c._stations.get(station.id)
-            if previous is None or _socket_statuses(previous) != _socket_statuses(station):
-                c._schedule_capabilities(station.id)
-            c._stations = {**c._stations, station.id: station}
-        intents = c._observe(Polled(polled, c._stations))
+        intents = c._take_statuses(Polled(polled, {station.id: station} if station else {}))
         c._publish()
         c._execute(intents)
         return c._command_view(station_id)

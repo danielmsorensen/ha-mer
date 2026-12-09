@@ -28,6 +28,10 @@ _Avoid_: refresh (except "Refresh now"), fetch
 A message from the portal's websocket: a socket's status change or your session's estimate.
 _Avoid_: event, notification
 
+**Status change**:
+A socket's status differing from the one last seen, by poll, push or a command's poll. Each re-reads its charger's capabilities, and a free socket forgets its driver.
+_Avoid_: update (too vague)
+
 ### Your session
 
 **Session**:

@@ -284,6 +284,23 @@ async def test_a_stop_seen_by_its_own_poll_rereads_start_capabilities(
     assert hass.states.get(entity_id_for(hass, uid)).state != "unavailable"
 
 
+async def test_stopping_on_a_charger_you_have_not_added_reads_no_capabilities(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, portal: FakePortal
+) -> None:
+    """It has no start buttons; its statuses only tell the session tracker."""
+    portal.charge(15028)  # a public charger
+    await setup_integration(hass, mock_config_entry)
+    fast_commands(mock_config_entry)
+    eid = mock_config_entry.entry_id
+    reads = len(portal.calls["find_socket_capabilities"])
+
+    portal.free(15028)
+    await press(hass, entity_id_for(hass, f"{eid}_account_stop_charge"))
+    await hass.async_block_till_done()
+    assert state_by_unique_id(hass, "sensor", f"{eid}_account_last_command").state == "stopped"
+    assert len(portal.calls["find_socket_capabilities"]) == reads
+
+
 async def test_socket_status_says_your_own_start(
     hass: HomeAssistant,
     mock_config_entry: MockConfigEntry,

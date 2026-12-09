@@ -713,3 +713,26 @@ same as "not looked up yet".
 
 **Cost if wrong.** If the portal only adds the id late, `none` shows until the next push
 that carries it or the hourly detail.
+
+## 2026-12-09: one intake for socket statuses
+
+**What happened.** Statuses came in three ways, each with its own follow-up. A command's poll
+(push down) stored new statuses without re-reading capabilities or forgetting free sockets'
+drivers; the next poll then saw no change, so a start button could keep capabilities read
+before the command (the 2026-10-05 symptom), and a driver stayed until that poll.
+
+**Decision.** `MerCoordinator._take_statuses(reading, complete=)` is the one way statuses
+come in: poll (`complete`, replaces), a command's poll and a push (merged). It keeps only
+configured chargers (others reach the session tracker only), re-reads capabilities on a
+status change, learns pushed drivers and forgets free sockets', and feeds the tracker.
+It returns the tracker's intents; callers publish, then execute them, as before.
+- A poll takes statuses at fetch time, with the tracker, not at the end of the cycle.
+- A stop on a charger you haven't added no longer stores it or reads its capabilities.
+- The detail refresh still learns and forgets drivers on its own; unifying driver
+  sources is for a Drivers module behind this method.
+
+**Rejected.** A pure intake module now, like the session tracker: it would have to own
+drivers, pre-empting the Drivers module.
+
+**Cost if wrong.** Internal. A poll that fails after fetching keeps the fetched statuses,
+unpublished until the next publish, as the tracker already did.
