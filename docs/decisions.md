@@ -736,3 +736,17 @@ drivers, pre-empting the Drivers module.
 
 **Cost if wrong.** Internal. A poll that fails after fetching keeps the fetched statuses,
 unpublished until the next publish, as the tracker already did.
+
+## 2026-12-09: no push connection supervisor
+
+**Decision.** The push lifecycle (reconnect backoff, silence watchdog, fresh login, poll
+interval, catch-up poll) stays in `MerCoordinator.async_run_push`. No separate supervisor
+module with an injected clock.
+
+**Why.** An architecture review suggested one. Its rules are a handful of lines; the rest is
+websocket I/O that stays in the coordinator. One caller, two behaviour changes since
+2026-09-24, no flaky tests. Its interface would be about as big as the rules, and the
+integration tests would swap a patched constant for an injected sleep: no simpler.
+
+**Revisit** when the lifecycle gains a third behaviour (jitter, a second channel, another
+relogin rule) or its tests turn flaky.
