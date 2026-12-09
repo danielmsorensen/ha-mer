@@ -797,3 +797,23 @@ ids to keep); `_stations_due` asks `needs_lookup(charger)`; the snapshot carries
 
 **Cost if wrong.** A detail with an id on a faulted socket now names it, as a push would.
 Internal otherwise; `driver_id`/`driver` unchanged.
+
+## 2026-12-09: no Poll plan module
+
+**Decision.** The request budget (first cycle reads every charger and fails hard; then one
+charger per cycle, lookups first, hourly detail; wallet and history every 15 min; skip the
+next poll at 1 remaining or after a 429, warning at most hourly) stays in `MerCoordinator`.
+No pure plan module returning skip or what to fetch.
+
+**Why.** An architecture review suggested one. The rules are about 30 lines with one caller,
+changed twice since the first build (the stagger, lookups first). Its interface (plan, mark
+polled, report remaining, 429, re-read history) would be about as big as the rules, and the
+coordinator would keep the I/O, error mapping and stamping a swallowed failure. The skip at
+1 remaining does nothing while the portal sends no rate-limit header (2026-10-19). Tests
+check the budget by portal calls per tick, not private fields.
+- The skip threshold (poll, const.py) and `RATE_LIMIT_FLOOR` (follow-ups, commands.py) stay
+  apart: they guard different requests.
+
+**Revisit** when the rate-limit header returns and the skip or floor rules need changing, a
+third periodic read joins wallet and detail, or a budget bug turns up that tick tests can't
+pin.

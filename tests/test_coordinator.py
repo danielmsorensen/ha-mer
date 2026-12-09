@@ -177,10 +177,13 @@ async def test_optional_refresh_still_reports_auth_and_rate_limit(
     portal.fail("find_wallet", RateLimitError("429"))
     await _tick(hass, freezer, 15 * 60)  # wallet is due again
     assert coordinator.last_update_success is False
-    assert coordinator._skip_next is True
 
     portal.fail("find_wallet", AuthError("SESSION_EXPIRED"))
+    polls = len(portal.calls["find_stations_by_ids"])
+    wallets = len(portal.calls["find_wallet"])
     await _tick(hass, freezer, 61)  # skipped cycle, no portal contact
+    assert len(portal.calls["find_stations_by_ids"]) == polls
+    assert len(portal.calls["find_wallet"]) == wallets
     await _tick(hass, freezer, 61)
     assert any(
         f["context"].get("source") == "reauth" for f in hass.config_entries.flow.async_progress()
